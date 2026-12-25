@@ -43,6 +43,8 @@ pub struct JobState {
     pub recovered: Option<(usize, bool)>,
     /// A 落笔校准 test, not the document: its end touches no 书写 / 断点续写 state.
     pub calibration: bool,
+    /// 局部重写: rewrite selected strokes of one page without touching document / resume state.
+    pub local_rewrite: bool,
 }
 
 impl JobState {
@@ -253,7 +255,17 @@ impl DevicePanel {
     }
     pub fn run(&mut self, job: Job, cx: &mut Context<Self>) {
         let (page, pages) = (job.first_page, job.first_page + job.pages.len());
-        self.job = Some(JobState { page, pages, done: 0, total: 0, paused: false, pen: None, reconnecting: None, recovered: None, calibration: false });
+        self.job = Some(JobState { page, pages, done: 0, total: 0, paused: false, pen: None, reconnecting: None, recovered: None, calibration: false, local_rewrite: false });
+        self.params.update(cx, |p, cx| p.set_busy(true, cx));
+        self.handle.send(Command::Run(job));
+        cx.notify();
+    }
+
+    /// 局部重写: rewrite selected strokes of `page` in place (ink skips / faint strokes);
+    /// treated like 落笔校准 as a transient job, not a document writing job.
+    pub fn run_local_rewrite(&mut self, page: usize, job: Job, cx: &mut Context<Self>) {
+        self.job = Some(JobState { page, pages: page + 1, done: 0, total: 0, paused: false, pen: None, reconnecting: None, recovered: None, calibration: false, local_rewrite: true });
+        self.params.update(cx, |p, cx| p.set_busy(true, cx));
         self.handle.send(Command::Run(job));
         cx.notify();
     }
@@ -262,19 +274,23 @@ impl DevicePanel {
     fn run_ladder(&mut self, zs: &[f32], cx: &mut Context<Self>) {
         let profile = cx.global::<AppState>().settings.device.profile.clone();
         let code = penkaku_output::depth_ladder(zs, &profile);
-        self.job = Some(JobState { page: 0, pages: 1, done: 0, total: 0, paused: false, pen: None, reconnecting: None, recovered: None, calibration: true });
+        self.job = Some(JobState { page: 0, pages: 1, done: 0, total: 0, paused: false, pen: None, reconnecting: None, recovered: None, calibration: true, local_rewrite: false });
+        self.params.update(cx, |p, cx| p.set_busy(true, cx));
         self.handle.send(Command::Run(Job { pages: vec![code.text], maps: vec![code.stroke_lines], ..Default::default() }));
         cx.notify();
     }
 
-    /// The picked 落笔校准 line becomes the 落笔高度.
+    /// The picked 落笔校准 line becomes the 落笔高度 and is saved to the settings file. Reload
+    /// the 参数设置 form at once so its stale 落笔高度 field cannot write the old value back later.
     fn set_pen_down(&mut self, z: f32, window: &mut Window, cx: &mut Context<Self>) {
         let st = cx.global_mut::<AppState>();
         st.settings.device.profile.pen_down_z = z;
         let p = st.settings.device.profile.clone();
         st.save_settings();
         self.handle.send(Command::SetProfile(p));
+        self.params.update(cx, |params, cx| params.load(window, cx));
         window.push_notification(Notification::success(format!("落笔高度已设为 {}", penkaku_core::profile::num(z))), cx);
+        window.close_dialog(cx);
         cx.notify();
     }
 
@@ -287,15 +303,51 @@ impl DevicePanel {
             window.push_notification(Notification::warning("落笔校准只适用于步进或舵机抬笔的设备"), cx);
             return;
         }
-        let zs = p.ladder_levels();
+        let saved = cx.global::<AppState>().settings.device.calibration_levels.clone();
+        let zs = p.calibration_levels(&saved);
+        if zs != saved {
+            let st = cx.global_mut::<AppState>();
+            st.settings.device.calibration_levels = zs;
+            st.save_settings();
+        }
         let unit = if p.device_type == DeviceType::ServoPenUp { "°" } else { " mm" };
         let panel = cx.entity();
         window.open_dialog(cx, move |d, _w, cx| {
             let muted = cx.theme().muted_foreground;
-            let cur = cx.global::<AppState>().settings.device.profile.pen_down_z;
+            let st = cx.global::<AppState>();
+            let p = st.settings.device.profile.clone();
+            let cur = p.pen_down_z;
+            let zs = p.calibration_levels(&st.settings.device.calibration_levels);
             let ready = panel.read(cx).is_connected() && !panel.read(cx).busy();
             let (pt, zt) = (panel.clone(), zs.clone());
-            let start = Button::new("ladder-start").small().primary().label("开始测试").disabled(!ready).on_click(move |_: &ClickEvent, _w, cx| pt.update(cx, |v, cx| v.run_ladder(&zt, cx)));
+            let start = Button::new("ladder-start").small().primary().label("开始测试").disabled(!ready).on_click(move |_: &ClickEvent, w, cx| {
+                let (pt, zs) = (pt.clone(), zt.clone());
+                let count = zs.len();
+                w.open_alert_dialog(cx, move |a, _w, _cx| {
+                    let (pt, zs) = (pt.clone(), zs.clone());
+                    a.title("开始落笔校准测试？")
+                        .description(format!("测试会在纸上画出 {count} 条由浅到深的竖线，落笔过深时可能划伤或报废当前纸张。请确认已放好可测试的纸，并已将笔移到空白处、设为原点。"))
+                        .confirm()
+                        .ok_text("开始测试")
+                        .on_ok(move |_, w, cx| {
+                            if !pt.read(cx).is_connected() || pt.read(cx).busy() {
+                                w.push_notification(Notification::warning("请先连接设备，并等当前任务结束"), cx);
+                            } else {
+                                let zs = zs.clone();
+                                pt.update(cx, |v, cx| v.run_ladder(&zs, cx));
+                            }
+                            true
+                        })
+                });
+            });
+            let recenter = Button::new("ladder-recenter").xsmall().ghost().label("重新居中档位").tooltip("以当前落笔高度为中心重新生成档位").on_click(|_: &ClickEvent, _w, cx| {
+                let p = cx.global::<AppState>().settings.device.profile.clone();
+                let levels = p.ladder_levels();
+                let st = cx.global_mut::<AppState>();
+                st.settings.device.calibration_levels = levels;
+                st.save_settings();
+                cx.refresh_windows();
+            });
             let picks = zs.iter().enumerate().fold(h_flex().flex_wrap().gap_1(), |row, (i, &z)| {
                 let pp = panel.clone();
                 let b = Button::new(("ladder-pick", i)).small().label(format!("{} · {}{unit}", i + 1, num(z)));
@@ -310,10 +362,18 @@ impl DevicePanel {
                         zs.len(),
                         num(penkaku_output::LADDER_GAP_MM)
                     )))
-                    .child(div().text_xs().text_color(muted).child("第 1、6、11 条更长，方便数。当前落笔高度高亮显示。"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(div().text_xs().text_color(muted).child("第 1、6、11 条更长，方便数。当前落笔高度高亮显示。"))
+                            .child(recenter),
+                    )
                     .child(h_flex().child(start).when(!ready, |el| el.child(div().pl_2().text_xs().text_color(muted).child("请先连接设备，并等当前任务结束"))))
                     .child(picks),
             )
+            .on_ok(|_, _, _| false)
         });
     }
     /// 继续书写 after a drop.
@@ -446,11 +506,15 @@ impl DevicePanel {
                 Notice::AwaitingPen(colour)
             }
             Event::JobEnded { outcome, page, line } => {
+                let local = self.job.is_some_and(|j| j.local_rewrite);
                 self.job = None;
+                self.params.update(cx, |p, cx| p.set_busy(false, cx));
                 self.last_end = Some(outcome.clone());
                 match outcome {
-                    JobOutcome::Done => Notice::Info("书写完成".into()),
+                    JobOutcome::Done => Notice::Info(if local { "局部重写完成".into() } else { "书写完成".into() }),
+                    JobOutcome::Stopped if local => Notice::Warn("已停止局部重写，笔已抬起".into()),
                     JobOutcome::Stopped => Notice::Warn(format!("已停止（第 {} 页，第 {line} 行），笔已抬起", page + 1)),
+                    JobOutcome::Failed(e) if local => Notice::Error(format!("局部重写出错：{e}")),
                     JobOutcome::Failed(e) => Notice::Error(format!("书写出错（第 {} 页，第 {line} 行）：{e}", page + 1)),
                 }
             }
@@ -596,6 +660,7 @@ impl DevicePanel {
                                     Button::new("pen-calib")
                                         .small()
                                         .label("落笔校准…")
+                                        .disabled(!self.is_connected() || self.busy())
                                         .tooltip("画一排深浅不同的线，点选最合适的一条来设定落笔高度")
                                         .on_click(cx.listener(|t, _: &ClickEvent, w, cx| t.open_pen_calibration(w, cx))),
                                 ),
@@ -620,7 +685,13 @@ impl DevicePanel {
             _ if j.pen.is_some() => format!("等待换笔：{}", j.pen.map(penkaku_core::profile::colour_name).unwrap_or_default()),
             _ => format!(
                 "{} · {}/{} 行 · {pct:.0}%{}",
-                if j.calibration { "落笔校准".to_string() } else { format!("第 {} 页", j.page + 1) },
+                if j.local_rewrite {
+                    "局部重写".to_string()
+                } else if j.calibration {
+                    "落笔校准".to_string()
+                } else {
+                    format!("第 {} 页", j.page + 1)
+                },
                 j.done,
                 j.total,
                 if j.paused { " · 已暂停" } else { "" }
@@ -781,16 +852,16 @@ impl DevicePanel {
                 })
                 .collect();
             let (sel_s, name_s, lines_s, panel_s) = (sel.clone(), name.clone(), lines.clone(), panel.clone());
-            let save = Button::new("cmd-save").small().primary().label("添加/保存").on_click(move |_: &ClickEvent, w, cx| {
+            let save_action: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
                 let title = name_s.read(cx).value().trim().to_string();
                 let body = command_lines(&lines_s.read(cx).value());
                 if title.is_empty() {
                     w.push_notification(Notification::warning("请输入按钮名称"), cx);
-                    return;
+                    return false;
                 }
                 if body.is_empty() {
                     w.push_notification(Notification::warning("请输入按钮命令"), cx);
-                    return;
+                    return false;
                 }
                 let mut cmds = cx.global::<AppState>().settings.device.custom_commands.clone();
                 let cmd = CustomCommand { name: title, lines: body.join("\n") };
@@ -807,6 +878,11 @@ impl DevicePanel {
                 sel_s.set(Some(at));
                 store_custom_commands(&panel_s, cmds, cx);
                 w.push_notification(Notification::success("已保存"), cx);
+                true
+            });
+            let save_btn = save_action.clone();
+            let save = Button::new("cmd-save").small().primary().label("添加/保存").on_click(move |_: &ClickEvent, w, cx| {
+                save_btn(w, cx);
             });
             let (sel_d, name_d, lines_d, panel_d) = (sel.clone(), name.clone(), lines.clone(), panel.clone());
             let del = Button::new("cmd-delete").small().danger().label("删除").disabled(cur.is_none()).on_click(move |_: &ClickEvent, w, cx| {
@@ -826,6 +902,7 @@ impl DevicePanel {
                 cx.refresh_windows();
             });
             let close = Button::new("cmd-close").small().label("关闭").on_click(|_: &ClickEvent, w, cx| w.close_dialog(cx));
+            let save_ok = save_action.clone();
             d.title("自定义命令").w(px(460.)).child(
                 v_flex()
                     .gap_3()
@@ -835,6 +912,10 @@ impl DevicePanel {
                     .child(v_flex().gap_1().child(div().text_sm().child("按钮命令")).child(Textarea::new(&lines))),
             )
             .footer(h_flex().gap_2().justify_end().child(del).child(new).child(save).child(close))
+            .on_ok(move |_, w, cx| {
+                save_ok(w, cx);
+                false
+            })
         });
     }
 }

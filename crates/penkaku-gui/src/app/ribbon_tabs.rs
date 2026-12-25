@@ -7,7 +7,8 @@ use gpui_kit::component::input::NumberInput;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use penkaku_core::config::ThemePreference;
 use penkaku_core::handwriting::StyleFile;
 use penkaku_core::layout::{Align, Ruling};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -52,7 +53,7 @@ pub fn editor_action(doc: Entity<DocView>, a: Box<dyn Action>) -> impl Fn(&Click
 fn clean_with_arrows(doc: Entity<DocView>, all: bool, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::notification::Notification;
     let run = move |doc: &Entity<DocView>, convert: bool, w: &mut Window, cx: &mut App| {
-        let n = doc.update(cx, |d, cx| d.clean(|e| if all { e.clean_for_handwriting(convert) } else if convert { e.join_arrows() } else { 0 }, cx));
+        let n = doc.update(cx, |d, cx| if all { d.clean_handwriting(convert, cx) } else if convert { d.clean(|e| e.join_arrows(), cx) } else { 0 });
         let msg = match (n, all) {
             (0, true) => "已经符合手写习惯，没有改动".to_string(),
             (0, false) => "没有需要替换的箭头".to_string(),
@@ -91,6 +92,13 @@ fn clean_with_arrows(doc: Entity<DocView>, all: bool, window: &mut Window, cx: &
                     run(&yes, true, w, cx);
                 })),
         )
+        .on_ok({
+            let doc_ok = doc.clone();
+            move |_, w, cx| {
+                run(&doc_ok, true, w, cx);
+                true
+            }
+        })
     });
 }
 
@@ -103,7 +111,9 @@ impl PenKakuApp {
             3 => self.tab_device(cx),
             _ => self.tab_view(cx),
         };
-        h_flex().h_full().px_1().child(body).into_any_element()
+        // Wider tabs (especially with the contextual table tools on 开始) scroll horizontally
+        // instead of clipping the right-hand groups.
+        h_flex().id("ribbon-body").h_full().px_1().overflow_x_scroll().child(body).into_any_element()
     }
 
     #[inline(never)]
@@ -302,7 +312,7 @@ impl PenKakuApp {
                     .into_any_element(),
                 small("text-clean", "文本清理", IconName::RemoveFormatting)
                     .dropdown_caret(true)
-                    .tooltip("按手写习惯整理文字：空格、标点、箭头（有选中时只处理选中部分）")
+                    .tooltip("按手写习惯整理文字：首行空行、统一正文、空格、标点、箭头（统一正文作用于全文；其余有选中时只处理选中部分）")
                     .dropdown_menu(move |m, _w, _cx| {
                         // Each item runs one clean-up on the document and reports the count.
                         let item = |label: &'static str, f: fn(&mut penkaku_doc::EditDoc) -> usize, msg: fn(usize) -> String| {
@@ -315,14 +325,32 @@ impl PenKakuApp {
                         let replaced = |n: usize| if n == 0 { "没有需要替换的符号".to_string() } else { format!("已替换 {n} 处") };
                         let (d_all, d_arrow) = (doc.clone(), doc.clone());
                         let removed = |n: usize| if n == 0 { "没有需要清理的内容".to_string() } else { format!("已清理 {n} 处") };
+                        let body_msg = |n: usize| if n == 0 { "全文已是正文".to_string() } else { format!("已统一 {n} 个字为正文") };
+                        let (d_tbl, d_blank) = (doc.clone(), doc.clone());
                         m.item(PopupMenuItem::new("全选").on_click(editor_action(doc.clone(), Box::new(doc_view::SelectAll))))
                             .separator()
                             .item(item("清理 Markdown 标记（# ** > --- 链接、emoji）", |d| d.clean_markdown(), removed))
                             .item(item("去句末句号（解题 / 手写模式，删段末的 。）", |d| d.drop_final_periods(), removed))
+                            .item(PopupMenuItem::new("表格挤行（新行溢出 ≤2 字可缩字；其余保持原字号均衡两行）").on_click(move |_, w, cx| {
+                                let (shrunk, balanced) = d_tbl.update(cx, |d, cx| d.squeeze_table_cells(cx));
+                                let msg = match (shrunk, balanced) {
+                                    (0, 0) => "没有需要挤行的表格单元格".to_string(),
+                                    (n, 0) => format!("已压缩 {n} 个表格单元格"),
+                                    (0, n) => format!("已均衡 {n} 个表格单元格换行"),
+                                    (s, b) => format!("已压缩 {s} 个、均衡 {b} 个表格单元格换行"),
+                                };
+                                w.push_notification(gpui_kit::component::notification::Notification::info(msg), cx);
+                            }))
                             .separator()
                             .item(PopupMenuItem::new("一键按手写整理（下面全部）").on_click(move |_, w, cx| clean_with_arrows(d_all.clone(), true, w, cx)))
                             .separator()
-                            .item(PopupMenuItem::new("箭头写成一笔（-> 改成 →）").on_click(move |_, w, cx| clean_with_arrows(d_arrow.clone(), false, w, cx)))
+                            .item(PopupMenuItem::new("消除首行空行（删掉正文和每页开头的空行）").on_click(move |_, w, cx| {
+                                let n = d_blank.update(cx, |d, cx| d.remove_leading_blank_lines(cx));
+                                let msg = if n == 0 { "没有首行空行".to_string() } else { format!("已消除 {n} 个首行空行") };
+                                w.push_notification(gpui_kit::component::notification::Notification::info(msg), cx);
+                            }))
+                            .item(item("将全文统一为正文（清除字体、字号、标题等格式）", |d| d.unify_body_text(), body_msg))
+                            .item(PopupMenuItem::new("箭头写成一笔（-> 改成 →，多横杠改成长箭头）").on_click(move |_, w, cx| clean_with_arrows(d_arrow.clone(), false, w, cx)))
                             .item(item("标点改半角（，；：！？（） 改成 ,;:!?()）", |d| d.halve_punct(), replaced))
                             .item(item("消除符号两侧空格（-> = + < > 等）", |d| d.remove_operator_spaces(), done))
                             .item(item("消除中英空格（中文与英文、数字之间）", |d| d.remove_cjk_latin_spaces(), done))
@@ -704,16 +732,20 @@ impl PenKakuApp {
                 "typeset",
                 "行距与排版",
                 h_flex().gap_1().child(ribbon::rows(
-                    150.0,
+                    168.0,
                     [
                         ribbon::row()
                             .child(ribbon::field_label("行距", cx))
                             .child(div().flex_1().child(NumberInput::new(&self.line_height).small().accessibility_label("行距").suffix("mm").disabled(!free_lines)))
                             .into_any_element(),
                         ribbon::row()
+                            .child(ribbon::field_label("字距", cx))
+                            .child(div().flex_1().child(NumberInput::new(&self.char_spacing).small().accessibility_label("字距").suffix("mm")))
+                            .into_any_element(),
+                        ribbon::row()
                             .text_xs()
                             .text_color(muted)
-                            .child(if free_lines { "空白页的行间距" } else { "模板自带行距" })
+                            .child("行距仅空白页；字距用于行排页")
                             .into_any_element(),
                     ],
                 ))
@@ -967,6 +999,11 @@ impl PenKakuApp {
                             .tooltip("从选中的字符继续书写被中断的页面")
                             .on_click(cx.listener(|t, _: &ClickEvent, _w, cx| t.open_resume(cx)))
                             .into_any_element(),
+                        small("write-redo", "局部重写", IconName::Redo)
+                            .disabled(!connected || running)
+                            .tooltip("只重写选中的文字（用于墨迹淡或断墨）")
+                            .on_click(cx.listener(|t, _: &ClickEvent, w, cx| t.open_local_rewrite(w, cx)))
+                            .into_any_element(),
                         small("write-sd", "上传 SD 卡", IconName::Upload)
                             .disabled(running)
                             .tooltip("上传此页到无线控制板的SD卡并开始书写（炽写 ESP32 固件）")
@@ -1062,10 +1099,11 @@ impl PenKakuApp {
 
     #[inline(never)]
     fn tab_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = cx.theme().mode == ThemeMode::Dark;
+        let pref = cx.global::<AppState>().settings.ui.theme;
         let ui = cx.global::<AppState>().settings.ui.clone();
         let show_guides = ui.show_guides;
         let double = ui.double_page;
+        let watermark = ui.page_watermark;
         let (nav, pane) = (self.nav_open(), self.show_pane);
         h_flex()
             .h_full()
@@ -1096,23 +1134,32 @@ impl PenKakuApp {
                 cx,
                 "show",
                 "显示",
-                stack([
-                    ribbon::toggle("guides", "格线", IconName::Grid3x3, show_guides, "在页面上显示模板的格线（不会写出）")
-                        .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
-                            t.edit_settings(cx, |st| st.settings.ui.show_guides = !show_guides);
-                        }))
-                        .into_any_element(),
-                    ribbon::toggle("line-numbers", "行号", IconName::ListOrdered, ui.line_numbers, "在每行左侧显示行号")
-                        .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
-                            t.edit_settings(cx, |st| st.settings.ui.line_numbers = !st.settings.ui.line_numbers);
-                        }))
-                        .into_any_element(),
-                    ribbon::toggle("page-numbers", "页码", IconName::FileDigit, ui.page_numbers, "在每页下方显示页码")
-                        .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
-                            t.edit_settings(cx, |st| st.settings.ui.page_numbers = !st.settings.ui.page_numbers);
-                        }))
-                        .into_any_element(),
-                ]),
+                h_flex()
+                    .gap_1()
+                    .child(stack([
+                        ribbon::toggle("guides", "格线", IconName::Grid3x3, show_guides, "在页面上显示模板的格线（不会写出）")
+                            .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
+                                t.edit_settings(cx, |st| st.settings.ui.show_guides = !show_guides);
+                            }))
+                            .into_any_element(),
+                        ribbon::toggle("line-numbers", "行号", IconName::ListOrdered, ui.line_numbers, "在每行左侧显示行号")
+                            .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
+                                t.edit_settings(cx, |st| st.settings.ui.line_numbers = !st.settings.ui.line_numbers);
+                            }))
+                            .into_any_element(),
+                        ribbon::toggle("page-numbers", "页码", IconName::FileDigit, ui.page_numbers, "在每页下方显示页码")
+                            .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
+                                t.edit_settings(cx, |st| st.settings.ui.page_numbers = !st.settings.ui.page_numbers);
+                            }))
+                            .into_any_element(),
+                    ]))
+                    .child(stack([
+                        ribbon::toggle("page-watermark", "页码水印", IconName::FileDigit, watermark, "在页面正中显示淡灰色页码水印")
+                            .on_click(cx.listener(move |t, _: &ClickEvent, _w, cx| {
+                                t.edit_settings(cx, |st| st.settings.ui.page_watermark = !st.settings.ui.page_watermark);
+                            }))
+                            .into_any_element(),
+                    ])),
                 None,
             ))
             .child(group(
@@ -1121,12 +1168,22 @@ impl PenKakuApp {
                 "外观与面板",
                 h_flex()
                     .gap_1()
-                    .child(big("dark", "深色模式", IconName::Moon).selected(dark).tooltip("切换深色 / 浅色界面").on_click(move |_: &ClickEvent, window, cx| {
-                        ribbon::set_theme(!dark, Some(window), cx);
-                        let st = cx.global_mut::<AppState>();
-                        st.settings.ui.dark = !dark;
-                        st.save_settings();
-                    }))
+                    .child({
+                        let this = cx.entity();
+                        let (icon, label) = match pref {
+                            ThemePreference::System => (IconName::Monitor, "跟随系统"),
+                            ThemePreference::Light => (IconName::Sun, "浅色"),
+                            ThemePreference::Dark => (IconName::Moon, "深色"),
+                        };
+                        big_menu("theme", label, icon).tooltip("界面外观：跟随系统 / 浅色 / 深色").dropdown_menu(move |m, _w, _cx| {
+                            [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark].into_iter().fold(m, |m, p| {
+                                let this = this.clone();
+                                m.item(PopupMenuItem::new(ribbon::theme_pref_label(p)).checked(p == pref).on_click(move |_, window, cx| {
+                                    let _ = this.update(cx, |t, cx| t.set_theme_pref(p, window, cx));
+                                }))
+                            })
+                        })
+                    })
                     .child(stack([
                         ribbon::toggle("nav-pane", "导航窗格", IconName::PanelLeft, nav, "左侧导航窗格：搜索与缺字")
                             .on_click(cx.listener(move |t, _: &ClickEvent, w, cx| {

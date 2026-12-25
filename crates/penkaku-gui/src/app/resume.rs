@@ -15,6 +15,7 @@ use super::PenKakuApp;
 use crate::state::AppState;
 
 /// What a running job's lines mean, to name the character where it stopped.
+#[derive(Clone)]
 pub(crate) struct JobMeta {
     first_page: usize,
     /// Per job page: (line of each stroke's `G0`, char index of each stroke).
@@ -56,6 +57,16 @@ enum Pick {
 impl Resume {
     pub fn job_started(&mut self, meta: Option<JobMeta>) {
         self.meta = meta;
+    }
+
+    /// Character id being written at progress line `line` of document page `page`.
+    pub(crate) fn writing_char_id(&self, page: usize, line: usize) -> Option<u64> {
+        self.meta.as_ref()?.char_id(page, line)
+    }
+
+    /// Forget the running job's line map (after a transient 局部重写 job).
+    pub(crate) fn clear_meta(&mut self) {
+        self.meta = None;
     }
 
     /// Watch device events for the break point. Returns the character the job will continue

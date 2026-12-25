@@ -112,7 +112,7 @@ fn main() {
         gpui_kit::init(cx);
         doc_view::bind_keys(cx);
         find_bar::bind_keys(cx);
-        ribbon::set_theme(settings.ui.dark, None, cx);
+        ribbon::apply_theme(settings.ui.theme, None, cx);
         // Templates: one SVG each in the library folders; the old templates.toml migrates once.
         let templates_path = TemplateStore::path_next_to(&settings_path);
         let template_lib = penkaku_template::library::TemplateLibrary::new(
