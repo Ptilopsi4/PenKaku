@@ -429,7 +429,7 @@ impl TemplatesView {
             let (rows, cols, width, auto, remember, view, insert) = (rows.clone(), cols.clone(), width.clone(), auto.clone(), remember.clone(), view.clone(), insert.clone());
             let (rows_s, cols_s, width_s) = (rows.clone(), cols.clone(), width.clone());
             let (auto_s, remember_s, view_s, insert_s) = (auto.clone(), remember.clone(), view.clone(), insert.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |w, cx| {
                 let n = |e: &Entity<InputState>| num(e, cx).map(|v| v.clamp(1.0, 60.0) as u32).unwrap_or(1);
                 let (r, c) = (n(&rows_s), n(&cols_s));
                 let wdt = if auto_s.get() { ColWidth::Auto } else { ColWidth::Fixed(num(&width_s, cx).unwrap_or(20.0).max(2.0)) };
@@ -500,7 +500,7 @@ impl TemplatesView {
             let muted = cx.theme().muted_foreground;
             let (w, h, x, y, locked, view) = (w.clone(), h.clone(), x.clone(), y.clone(), locked.clone(), view.clone());
             let (w_s, h_s, x_s, y_s, locked_s, view_s) = (w.clone(), h.clone(), x.clone(), y.clone(), locked.clone(), view.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |_w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |_w, cx| {
                 let (nw, nh, nx, ny) = (num(&w_s, cx), num(&h_s, cx), num(&x_s, cx), num(&y_s, cx));
                 let lock = locked_s.get();
                 view_s.update(cx, |v, cx| {
@@ -632,7 +632,7 @@ impl TemplatesView {
             };
             let (rows_s, hint_s, pads_s, size_s, view_s, sel_s) = (rows.clone(), hint.clone(), pads.clone(), size.clone(), view.clone(), sel.clone());
             let (accept_s, align_s, valign_s, overflow_s) = (accept.clone(), align.clone(), valign.clone(), overflow.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |_w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |_w, cx| {
                 let rows_v = num(&rows_s, cx).map(|v| v.clamp(1.0, 50.0) as u32);
                 let hint_v = text(&hint_s, cx);
                 let pad: Vec<Option<f32>> = pads_s.iter().map(|p| num(p, cx).map(|v| v.max(0.0))).collect();
@@ -726,7 +726,7 @@ impl TemplatesView {
             let (fixed_s, min_i_s, max_i_s, dec_i_s) = (fixed.clone(), min_i.clone(), max_i.clone(), dec_i.clone());
             let (choices_s, row_i_s, col_i_s) = (choices.clone(), row_i.clone(), col_i.clone());
             let (mode_s, sub_s, view_s) = (mode.clone(), sub.clone(), view.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |w, cx| {
                 let ds = match (mode_s.get(), sub_s.get()) {
                     (0, _) => DataSource::None,
                     (1, _) => DataSource::Fixed { value: text(&fixed_s, cx) },
@@ -808,7 +808,7 @@ impl TemplatesView {
             let records = view.read(cx).tt().map(|tt| tt.same_type.clone()).unwrap_or_default();
             let (name, view2, sel) = (name.clone(), view.clone(), sel.clone());
             let (name_a, view_a, sel_a) = (name.clone(), view2.clone(), sel.clone());
-            let add: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |w, cx| {
+            let add: crate::ActionFn = Rc::new(move |w, cx| {
                 let label = text(&name_a, cx);
                 let cells: Vec<CellRef> = sel_a.iter().map(|&(table, cell)| CellRef { page, table, cell }).collect();
                 let taken = view_a.read(cx).tt().is_some_and(|tt| tt.same_type.iter().flat_map(|s| &s.cells).any(|c| cells.contains(c)));
@@ -869,7 +869,7 @@ impl TemplatesView {
             let muted = cx.theme().muted_foreground;
             let (f, view) = (fields.clone(), view.clone());
             let (f_s, view_s) = (f.clone(), view.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |w, cx| {
                 let v: Vec<String> = f_s.iter().map(|e| text(e, cx)).collect();
                 match CellRange::from_fields(&v[0], &v[1], &v[2], &v[3]) {
                     Ok(r) => {

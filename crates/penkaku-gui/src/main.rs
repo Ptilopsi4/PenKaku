@@ -49,6 +49,12 @@ use penkaku_core::session::{self, HEARTBEAT_EVERY};
 use penkaku_template::TemplateStore;
 use gpui_kit::*;
 
+/// Dialog submit / action callbacks shared by the views.
+#[allow(clippy::type_complexity)]
+pub(crate) type SubmitFn = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+#[allow(clippy::type_complexity)]
+pub(crate) type ActionFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 use crate::app::PenKakuApp;
 use crate::state::AppState;
 

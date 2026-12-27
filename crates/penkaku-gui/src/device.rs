@@ -852,7 +852,7 @@ impl DevicePanel {
                 })
                 .collect();
             let (sel_s, name_s, lines_s, panel_s) = (sel.clone(), name.clone(), lines.clone(), panel.clone());
-            let save_action: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let save_action: crate::SubmitFn = Rc::new(move |w, cx| {
                 let title = name_s.read(cx).value().trim().to_string();
                 let body = command_lines(&lines_s.read(cx).value());
                 if title.is_empty() {

@@ -82,7 +82,7 @@ fn joined_arrow_keeps_the_source_span() {
     let (a0, a1) = joined.pages[0].strokes.iter().zip(&joined.pages[0].stroke_chars).filter(|(_, c)| **c == 0).fold((f32::MAX, f32::MIN), |(lo, hi), (s, _)| {
         s.iter().fold((lo, hi), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)))
     });
-    assert!(a0 >= -1e-3 && a1 >= 31.0 - 1e-3 && a1 <= 34.0 + 1e-3, "arrow ink {a0}..{a1}");
+    assert!(a0 >= -1e-3 && (31.0 - 1e-3..=34.0 + 1e-3).contains(&a1), "arrow ink {a0}..{a1}");
 }
 
 #[test]

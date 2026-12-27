@@ -25,7 +25,7 @@ pub fn offer_sheet(view: Entity<DocView>, source: Option<PathBuf>, window: &mut 
     }
     window.open_dialog(cx, move |d, _w, _cx| {
         let (v, src) = (view.clone(), source.clone());
-        let make: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |w, cx| export_sheet(v.clone(), src.as_deref(), w, cx));
+        let make: crate::ActionFn = Rc::new(move |w, cx| export_sheet(v.clone(), src.as_deref(), w, cx));
         let make_btn = make.clone();
         d.title(format!("检测到 {n} 张图片"))
             .w(px(420.))

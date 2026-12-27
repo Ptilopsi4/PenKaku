@@ -146,7 +146,7 @@ impl TemplatesView {
             )
             .size_full();
             let count: usize = pages.iter().map(|p| p.tables.iter().map(|t| t.cells.len()).sum::<usize>()).sum();
-            let apply: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+            let apply: crate::ActionFn = Rc::new({
                 let (pages, view, width, x, y) = (pages.clone(), view.clone(), width.clone(), x.clone(), y.clone());
                 move |w, cx| {
                     let n = |e: &Entity<InputState>| e.read(cx).value().trim().parse::<f32>().ok().filter(|v| v.is_finite());

@@ -120,7 +120,7 @@ pub fn open_batch_overflow(view: Entity<DocView>, window: &mut Window, cx: &mut 
         let muted = cx.theme().muted_foreground;
         let (pick, run) = (choice.clone(), choice.clone());
         let view = view.clone();
-        let submit: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |w, cx| {
+        let submit: crate::ActionFn = Rc::new(move |w, cx| {
             let n = batch_overflow(&view, run.get(), cx);
             let msg = if n == 0 { "没有单元格内容溢出".to_string() } else { format!("已处理 {n} 个溢出单元格") };
             w.push_notification(Notification::success(msg), cx);

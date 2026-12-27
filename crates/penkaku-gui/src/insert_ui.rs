@@ -110,7 +110,7 @@ pub fn open_table_dialog(view: Entity<DocView>, window: &mut Window, cx: &mut Ap
         };
         let (rows_s, cols_s, wide_s) = (rows.clone(), cols.clone(), wide.clone());
         let (view_s, view_btn, view_ok) = (view.clone(), view.clone(), view.clone());
-        let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+        let submit: crate::SubmitFn = Rc::new(move |w, cx| {
             let num = |s: &Entity<InputState>, lo: f32, hi: f32| s.read(cx).value().trim().parse::<f32>().ok().filter(|v| (lo..=hi).contains(v));
             let (Some(r), Some(c), Some(wd)) = (num(&rows_s, 1.0, 50.0), num(&cols_s, 1.0, 10.0), num(&wide_s, 10.0, 1000.0)) else {
                 w.push_notification(Notification::warning("行数 1–50，列数 1–10，宽度 10–1000 mm"), cx);
@@ -164,7 +164,7 @@ pub fn open_diagram_dialog(view: Entity<DocView>, edit: Option<(usize, String)>,
         let muted = cx.theme().muted_foreground;
         let (text_s, view_s, view_btn, view_ok) = (text.clone(), view.clone(), view.clone(), view.clone());
         let at = edit.as_ref().map(|e| e.0);
-        let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+        let submit: crate::SubmitFn = Rc::new(move |w, cx| {
             let source = text_s.read(cx).value().to_string();
             if let Err(e) = mermaid::parse(&source) {
                 w.push_notification(Notification::warning(format!("流程图有误：{e}")), cx);

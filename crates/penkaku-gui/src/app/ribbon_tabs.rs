@@ -1179,7 +1179,7 @@ impl PenKakuApp {
                             [ThemePreference::System, ThemePreference::Light, ThemePreference::Dark].into_iter().fold(m, |m, p| {
                                 let this = this.clone();
                                 m.item(PopupMenuItem::new(ribbon::theme_pref_label(p)).checked(p == pref).on_click(move |_, window, cx| {
-                                    let _ = this.update(cx, |t, cx| t.set_theme_pref(p, window, cx));
+                                    this.update(cx, |t, cx| t.set_theme_pref(p, window, cx));
                                 }))
                             })
                         })

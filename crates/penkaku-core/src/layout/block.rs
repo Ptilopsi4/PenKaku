@@ -340,7 +340,7 @@ fn lay_table(pen: &mut Pen, f: &Flow, font: &(impl Glyphs + ?Sized), i: usize, e
             any_char = true;
         }
     }
-    let tscale = if any_char { max_factor.min(1.0).max(0.01) } else { 1.0 };
+    let tscale = if any_char { max_factor.clamp(0.01, 1.0) } else { 1.0 };
     let em = EM_UNITS * p.mm_per_unit * tscale;
     let pad = em * 0.3;
     let ncols = cols.len().max(1);
@@ -702,7 +702,7 @@ pub fn adjust_table_cells(f: &Flow, font: &(impl Glyphs + ?Sized), p: &PageParam
                 any_char = true;
             }
         }
-        let tscale = if any_char { max_factor.min(1.0).max(0.01) } else { 1.0 };
+        let tscale = if any_char { max_factor.clamp(0.01, 1.0) } else { 1.0 };
         let em = EM_UNITS * p.mm_per_unit * tscale;
         let pad = em * 0.3;
         let ncols = cols.len().max(1);
@@ -738,7 +738,7 @@ pub fn adjust_table_cells(f: &Flow, font: &(impl Glyphs + ?Sized), p: &PageParam
                 continue;
             }
             let avail = widths[c % ncols] - 2.0 * pad;
-            if !(avail > 0.0) {
+            if avail <= 0.0 || avail.is_nan() {
                 states.push(State::Blocked);
                 continue;
             }

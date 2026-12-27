@@ -43,7 +43,7 @@ impl PenKakuApp {
             let muted = cx.theme().muted_foreground;
             let (ip, program, name) = (ip.clone(), program.clone(), name.clone());
             let (name_ui, ip_ui) = (name.clone(), ip.clone());
-            let submit: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let submit: crate::SubmitFn = Rc::new(move |w, cx| {
                 let addr = ip.read(cx).value().trim().to_string();
                 if addr.is_empty() {
                     w.push_notification(Notification::warning("请输入控制板 IP"), cx);

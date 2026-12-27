@@ -1074,7 +1074,7 @@ mod tests {
         .unwrap();
         let bytes = z.finish().unwrap().into_inner();
         let mut d = crate::EditDoc::from_document(read(&bytes).unwrap().doc);
-        assert_eq!(d.document().attrs(0).title, true);
+        assert!(d.document().attrs(0).title);
         assert_eq!((d.document().attrs(0).size_pt, d.document().attrs(2).size_pt), (None, None));
         // Selecting all, 设为标题 then cancelling 标题 leaves one body size for the whole text.
         d.select_range(0..3);

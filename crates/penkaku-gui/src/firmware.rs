@@ -147,7 +147,7 @@ impl FirmwareView {
         window.open_dialog(cx, move |d, _w, _cx| {
             let (device, typed) = (device.clone(), typed.clone());
             let typed_ui = typed.clone();
-            let confirm: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(move |w, cx| {
+            let confirm: crate::SubmitFn = Rc::new(move |w, cx| {
                 if typed.read(cx).value().trim() != "恢复" {
                     w.push_notification(Notification::warning("请输入「恢复」以确认"), cx);
                     return false;
