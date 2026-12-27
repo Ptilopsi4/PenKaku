@@ -307,12 +307,30 @@ impl DeviceProfile {
         matches!(self.device_type, DeviceType::StepperPenUp | DeviceType::ServoPenUp) && self.press_step != 0.0
     }
 
+    fn ladder_step(&self) -> f32 {
+        if self.device_type == DeviceType::ServoPenUp { 3.0 } else { 0.2 }
+    }
+
     /// 落笔校准 depths: 11 pen-down Z values around today's, 0.2 mm apart (3° on a servo),
     /// shallow to deep, leaving out any at or behind the pen-up position.
     pub fn ladder_levels(&self) -> Vec<f32> {
         let away = if self.pen_down_z >= self.pen_up_z { 1.0 } else { -1.0 };
-        let step = if self.device_type == DeviceType::ServoPenUp { 3.0 } else { 0.2 };
+        let step = self.ladder_step();
         (-5..=5).map(|k| self.pen_down_z + away * k as f32 * step).filter(|z| (z - self.pen_up_z) * away > 1e-4).map(|z| (z * 1000.0).round() / 1000.0).collect()
+    }
+
+    /// Reuse saved 落笔校准 options while they still fit this profile: same step / direction,
+    /// all levels down from pen-up, and the current pen-down Z is still one of them. Otherwise
+    /// build a fresh ladder around the current value. Keeping the saved list stable lets the
+    /// dialog keep highlighting the picked option instead of re-centering every time.
+    pub fn calibration_levels(&self, saved: &[f32]) -> Vec<f32> {
+        let away = if self.pen_down_z >= self.pen_up_z { 1.0 } else { -1.0 };
+        let step = self.ladder_step();
+        let valid = !saved.is_empty()
+            && saved.iter().all(|&z| z.is_finite() && (z - self.pen_up_z) * away > 1e-4)
+            && saved.iter().any(|&z| (z - self.pen_down_z).abs() < 5e-4)
+            && saved.windows(2).all(|w| ((w[1] - w[0]) * away - step).abs() < 1e-3);
+        if valid { saved.to_vec() } else { self.ladder_levels() }
     }
 
     /// Pen-down Z at `press` 轻重 steps: heavier goes further from the pen-up position.
@@ -339,6 +357,27 @@ mod tests {
         assert_eq!(inv.ladder_levels().last(), Some(&1.0));
         let servo = DeviceProfile { device_type: DeviceType::ServoPenUp, pen_up_z: 30.0, pen_down_z: 60.0, ..Default::default() };
         assert_eq!(servo.ladder_levels()[..2], [45.0, 48.0]);
+    }
+
+    #[test]
+    fn saved_calibration_levels_stay_put_after_picking_another_depth() {
+        let before = DeviceProfile { pen_down_z: 2.4, ..Default::default() };
+        let saved = before.ladder_levels();
+        assert_eq!(saved, [1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.2, 3.4]);
+        // Picking 3.2 keeps the same options so the highlight stays on the picked level,
+        // rather than recentering and making the middle option (6) the current one again.
+        let picked = DeviceProfile { pen_down_z: 3.2, ..Default::default() };
+        assert_eq!(picked.calibration_levels(&saved), saved);
+        // A manual depth outside the saved ladder, or switching to a servo, regenerates it.
+        let manual = DeviceProfile { pen_down_z: 2.9, ..Default::default() };
+        assert_eq!(manual.calibration_levels(&saved), manual.ladder_levels());
+        let servo = DeviceProfile { device_type: DeviceType::ServoPenUp, pen_up_z: 30.0, pen_down_z: 60.0, ..Default::default() };
+        assert_eq!(servo.calibration_levels(&saved), servo.ladder_levels());
+        // Inverted Z reuses its own descending ladder.
+        let inv = DeviceProfile { pen_up_z: 5.0, pen_down_z: 2.0, ..Default::default() };
+        let inv_saved = inv.ladder_levels();
+        let inv_picked = DeviceProfile { pen_up_z: 5.0, pen_down_z: 1.4, ..Default::default() };
+        assert_eq!(inv_picked.calibration_levels(&inv_saved), inv_saved);
     }
 
     #[test]

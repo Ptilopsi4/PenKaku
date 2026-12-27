@@ -44,8 +44,10 @@ pub struct DeviceParams {
     custom_up: Entity<InputState>,
     custom_down: Entity<InputState>,
     pub machine: Option<MachineSettings>,
-    /// Mirrors the device pane's connection (enables the $$ refresh).
+    /// Mirrors the device pane's connection (enables the $$ refresh and pen tests).
     pub connected: bool,
+    /// Mirrors the device pane's running job (blocks pen tests and $$ refresh mid-job).
+    pub busy: bool,
     /// The profile the form last showed / wrote; anything else in the settings is an outside
     /// change (import, another view) and reloads the form.
     shown: DeviceProfile,
@@ -81,7 +83,7 @@ impl DeviceParams {
             }));
             nums.push((f, st));
         }
-        let mut this = Self { handle, name, nums, custom_up, custom_down, machine: None, connected: false, shown: DeviceProfile::default(), loading: false, _subs: subs };
+        let mut this = Self { handle, name, nums, custom_up, custom_down, machine: None, connected: false, busy: false, shown: DeviceProfile::default(), loading: false, _subs: subs };
         this._subs.push(cx.observe_global_in::<AppState>(window, |this, window, cx| {
             let p = &cx.global::<AppState>().settings.device.profile;
             if *p != this.shown {
@@ -91,6 +93,13 @@ impl DeviceParams {
         }));
         this.load(window, cx);
         this
+    }
+
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy != busy {
+            self.busy = busy;
+            cx.notify();
+        }
     }
 
     fn input(&self, f: F) -> Entity<InputState> {
@@ -230,7 +239,7 @@ impl DeviceParams {
                     view.update(cx, |v, cx| v.adopt(p.clone(), w, cx));
                 })
             });
-            d.title("选择要导入的设备").w(px(380.)).child(v_flex().gap_2().children(rows))
+            d.title("选择要导入的设备").w(px(380.)).child(v_flex().gap_2().children(rows)).on_ok(|_, _, _| false)
         });
     }
 
@@ -492,8 +501,16 @@ impl DeviceParams {
                     .pt_2()
                     .gap_2()
                     .flex_wrap()
-                    .child(Button::new("p-down").small().label("测试落笔").on_click(cx.listener(|v, _: &ClickEvent, _w, _cx| v.handle.send(Command::Pen(Pen::Down)))))
-                    .child(Button::new("p-up").small().label("测试抬笔").on_click(cx.listener(|v, _: &ClickEvent, _w, _cx| v.handle.send(Command::Pen(Pen::Up)))))
+                    .child({
+                        let can_test = self.connected && !self.busy;
+                        let tip = if !self.connected { "请先连接设备" } else if self.busy { "书写任务进行中" } else { "测试落笔：把笔放下" };
+                        Button::new("p-down").small().label("测试落笔").disabled(!can_test).tooltip(tip).on_click(cx.listener(|v, _: &ClickEvent, _w, _cx| v.handle.send(Command::Pen(Pen::Down))))
+                    })
+                    .child({
+                        let can_test = self.connected && !self.busy;
+                        let tip = if !self.connected { "请先连接设备" } else if self.busy { "书写任务进行中" } else { "测试抬笔：把笔抬起" };
+                        Button::new("p-up").small().label("测试抬笔").disabled(!can_test).tooltip(tip).on_click(cx.listener(|v, _: &ClickEvent, _w, _cx| v.handle.send(Command::Pen(Pen::Up))))
+                    })
                     .child({
                         let this = cx.entity();
                         Button::new("p-import")
@@ -553,8 +570,8 @@ impl DeviceParams {
                             .xsmall()
                             .ghost()
                             .icon(Icon::new(IconName::RefreshCw))
-                            .disabled(!connected)
-                            .tooltip("重新读取 $$")
+                            .disabled(!connected || self.busy)
+                            .tooltip(if !connected { "请先连接设备" } else if self.busy { "书写任务进行中" } else { "重新读取 $$" })
                             .on_click(cx.listener(|v, _: &ClickEvent, _w, _cx| v.handle.send(Command::QueryMachine))),
                     ),
             )

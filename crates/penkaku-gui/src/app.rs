@@ -8,6 +8,7 @@ mod print;
 pub(crate) mod menu;
 pub(crate) mod fonts_ctl;
 mod resume;
+mod rewrite;
 mod sd;
 pub(crate) mod templates_ctl;
 pub(crate) mod tune;
@@ -16,7 +17,7 @@ mod ribbon_tabs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use penkaku_core::config::import_chixie3;
+use penkaku_core::config::{ThemePreference, import_chixie3};
 use penkaku_device::device::{Command as DevCommand, DeviceHandle, Event as DevEvent, Job, JobOutcome};
 use penkaku_device::job::{self, PatrolMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -82,6 +83,7 @@ pub struct PenKakuApp {
     ribbon_collapsed: bool,
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
+    char_spacing: Entity<InputState>,
     font_select: Entity<SelectState<Vec<FontItem>>>,
     /// Font ids, parallel to the font select's items.
     font_ids: Vec<i64>,
@@ -93,6 +95,8 @@ pub struct PenKakuApp {
     backstage_focus: FocusHandle,
     /// Where 保存 writes; `None` until 另存为, or 打开 of one of our documents (`.chx` saves as `.docx`).
     file: Option<PathBuf>,
+    /// Name shown in the title bar (opened or saved file, without `.docx`); `None` = 文档1.
+    doc_name: Option<String>,
     zoom_slider: Entity<SliderState>,
     /// Last title pushed to the OS window (taskbar).
     win_title: String,
@@ -157,13 +161,34 @@ impl PenKakuApp {
     ) -> Self {
         let login = cx.new(|cx| LoginView::new(window, cx));
         let fonts = cx.new(|cx| FontsView::new(window, cx));
-        let initial = file_ops::open_draft(&cx.global::<AppState>().settings_path).map(|l| l.doc).unwrap_or_else(|_| EditDoc::from_text("你好，PenKaku！\n春眠不觉晓，处处闻啼鸟。"));
+        let (initial, restored_name, restored_file) = match file_ops::open_draft(&cx.global::<AppState>().settings_path) {
+            Ok(l) => {
+                let st = cx.global::<AppState>();
+                (l.doc, st.settings.ui.last_doc_name.clone(), st.settings.ui.last_doc_path.clone())
+            }
+            Err(_) => (EditDoc::from_text("你好，PenKaku！\n春眠不觉晓，处处闻啼鸟。"), None, None),
+        };
+        // A document whose every visible char carries the same explicit font adopts it as the
+        // document default (main font) on load, so the font picker no longer shows a different
+        // default before/after selecting text.
+        if let Some(name) = crate::doc_view::uniform_explicit_font(&initial)
+            && let Some(id) = cx.global::<AppState>().fonts.id_of(&name)
+        {
+            let key = penkaku_core::font::library::FontKey::from_local_id(id);
+            let st = cx.global_mut::<AppState>();
+            if st.settings.fonts.roles.main.as_ref() != Some(&key) {
+                st.settings.fonts.roles.main = Some(key.clone());
+                st.settings.page.font_id = key.cloud_id();
+                st.save_settings();
+            }
+        }
         let doc = cx.new(|cx| DocView::new(initial, window, cx));
         let find_bar = cx.new(|cx| crate::find_bar::FindBar::new(doc.clone(), window, cx));
         let nav = cx.new(|cx| crate::nav_pane::NavPane::new(doc.clone(), window, cx));
         let page = cx.global::<AppState>().settings.page.clone();
         let font_size = cx.new(|cx| InputState::new(window, cx).step(5.0).min(5.0).max(1000.0).default_value(fmt_num(page.font_size)));
         let line_height = cx.new(|cx| InputState::new(window, cx).step(0.25).min(1.0).max(200.0).default_value(fmt_num(page.line_height)));
+        let char_spacing = cx.new(|cx| InputState::new(window, cx).step(0.1).min(0.0).max(20.0).default_value(fmt_num(page.char_spacing)));
         let font_select = cx.new(|cx| SelectState::new(Vec::<FontItem>::new(), None, window, cx));
         let templates = cx.new(|cx| TemplatesView::new(window, cx));
         let style_dialog = cx.new(|cx| StyleDialog::new(window, cx));
@@ -206,6 +231,9 @@ impl PenKakuApp {
                 }
             }),
             cx.observe(&device, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&doc, window, |this, _doc, ev: &doc_view::DocViewEvent, window, cx| match ev {
+                doc_view::DocViewEvent::DefaultFont(id) => this.set_role(*id, fonts_ctl::Role::Main, window, cx),
+            }),
             cx.subscribe_in(&gallery_search, window, |_this, _s, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
@@ -231,6 +259,11 @@ impl PenKakuApp {
             cx.subscribe_in(&line_height, window, |this, s, ev: &InputEvent, _w, cx| {
                 if let (InputEvent::Change, Some(v)) = (ev, parse_in(s, cx, 1.0, 200.0)) {
                     this.edit_settings(cx, |st| st.settings.page.line_height = v);
+                }
+            }),
+            cx.subscribe_in(&char_spacing, window, |this, s, ev: &InputEvent, _w, cx| {
+                if let (InputEvent::Change, Some(v)) = (ev, parse_in(s, cx, 0.0, 20.0)) {
+                    this.edit_settings(cx, |st| st.settings.page.char_spacing = v);
                 }
             }),
             cx.subscribe_in(&font_select, window, |this, _s, ev: &SelectEvent<Vec<FontItem>>, window, cx| {
@@ -285,9 +318,19 @@ impl PenKakuApp {
                     this.close_backstage(window, cx);
                 }
             }),
+            // 跟随系统: follow the OS light/dark appearance while the window is open.
+            cx.observe_window_appearance(window, |_this, window, cx| {
+                let pref = cx.global::<AppState>().settings.ui.theme;
+                if pref == ThemePreference::System {
+                    crate::ribbon::apply_theme(pref, Some(window), cx);
+                    cx.notify();
+                }
+            }),
         ];
         // No login needed: list the library, load the fonts in use, and watch the folders.
         cx.defer_in(window, |this, window, cx| {
+            let pref = cx.global::<AppState>().settings.ui.theme;
+            crate::ribbon::apply_theme(pref, Some(window), cx);
             this.sync_font_select(window, cx);
             this.reload_fonts(window, cx);
             this.watch_library(window, cx);
@@ -305,13 +348,15 @@ impl PenKakuApp {
             ribbon_collapsed: false,
             font_size,
             line_height,
+            char_spacing,
             font_select,
             font_ids: Vec::new(),
             format_shown: None,
             previews_pending: Default::default(),
             style_dialog,
             backstage_focus: cx.focus_handle(),
-            file: None,
+            file: restored_file,
+            doc_name: restored_name,
             zoom_slider,
             win_title: String::new(),
             resume: Default::default(),
@@ -618,6 +663,13 @@ impl PenKakuApp {
         st.save_settings();
     }
 
+    /// 界面外观: save the choice and apply it at once (跟随系统 resolves the OS appearance).
+    pub(crate) fn set_theme_pref(&mut self, pref: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_settings(cx, |st| st.settings.ui.theme = pref);
+        crate::ribbon::apply_theme(pref, Some(window), cx);
+        cx.notify();
+    }
+
     /// Use template `name` for the page (`None`: blank page, current paper kept).
     pub fn apply_template(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         self.edit_settings(cx, |st| match name.as_deref().and_then(|n| st.templates.get(n)).cloned() {
@@ -632,6 +684,17 @@ impl PenKakuApp {
             st.settings.page.template = None;
             f(&mut st.settings.page);
         });
+    }
+
+    /// Persist the title-bar name and save-in-place file across draft restarts.
+    fn remember_doc_assoc(&self, cx: &mut Context<Self>) {
+        let (name, file) = (self.doc_name.clone(), self.file.clone());
+        let st = cx.global_mut::<AppState>();
+        if st.settings.ui.last_doc_name != name || st.settings.ui.last_doc_path != file {
+            st.settings.ui.last_doc_name = name;
+            st.settings.ui.last_doc_path = file;
+            st.save_settings();
+        }
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) {
@@ -649,10 +712,13 @@ impl PenKakuApp {
 
     pub fn new_doc(&mut self, template: Option<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
         self.file = None;
+        self.doc_name = None;
+        self.remember_doc_assoc(cx);
         if let Some(t) = template {
             self.apply_template(t, cx);
         }
         self.doc.update(cx, |d, cx| d.replace_doc(EditDoc::from_text(""), cx));
+        self.save_draft(cx);
         self.close_backstage(window, cx);
     }
 
@@ -667,9 +733,12 @@ impl PenKakuApp {
                         app.edit_settings(cx, |st| st.settings.style.handwriting.seed = seed);
                     }
                     // Our own documents save back in place; a `.chx` becomes a `.docx` beside it.
-                    // Foreign files (Word, text) go through 另存为 so they are never overwritten.
+                    // Foreign files (Word, text) go through 另存为 so they are never overwritten,
+                    // but the title bar still shows the opened file's name.
                     let ours = l.seed.is_some();
                     app.file = ours.then(|| path.with_extension("docx"));
+                    app.doc_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                    app.remember_doc_assoc(cx);
                     if ours && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chx")) {
                         let to = path.with_extension("docx");
                         window.push_notification(Notification::info(format!("旧格式 .chx 已打开，保存时将写入 {}", to.display())), cx);
@@ -680,7 +749,18 @@ impl PenKakuApp {
                         Some(flat) => EditDoc::from_document(flat),
                         None => l.doc,
                     };
+                    if let Some(size) = crate::doc_view::uniform_explicit_size(&doc)
+                        && (cx.global::<AppState>().settings.page.font_size - size).abs() > 1e-3
+                    {
+                        app.edit_settings(cx, |st| st.settings.page.font_size = size);
+                    }
+                    if let Some(name) = crate::doc_view::uniform_explicit_font(&doc)
+                        && let Some(id) = cx.global::<AppState>().fonts.id_of(&name)
+                    {
+                        app.set_role(id, fonts_ctl::Role::Main, window, cx);
+                    }
                     app.doc.update(cx, |d, cx| d.replace_doc(doc, cx));
+                    app.save_draft(cx);
                     app.close_backstage(window, cx);
                     crate::picture_ui::offer_sheet(app.doc.clone(), Some(path.clone()), window, cx);
                 }
@@ -696,14 +776,19 @@ impl PenKakuApp {
         let tables = file_ops::table_shapes(cx.global::<AppState>().active_template().as_ref());
         if let (false, Some(path)) = (save_as, self.file.clone()) {
             let msg = match file_ops::save(&path, &doc, seed, &tables) {
-                Ok(()) => Notification::success(format!("已保存 {}", path.display())),
+                Ok(()) => {
+                    self.doc_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                    Notification::success(format!("已保存 {}", path.display()))
+                }
                 Err(e) => Notification::error(format!("保存失败：{e}")),
             };
             window.push_notification(msg, cx);
+            self.remember_doc_assoc(cx);
             self.close_backstage(window, cx);
             return;
         }
-        let rx = cx.prompt_for_new_path(&file_ops::documents_dir(), Some("文档.docx"));
+        let suggested = self.doc_name.as_deref().filter(|s| !s.trim().is_empty()).map_or_else(|| "文档.docx".to_string(), |n| format!("{n}.docx"));
+        let rx = cx.prompt_for_new_path(&file_ops::documents_dir(), Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = rx.await else { return };
             if path.extension().is_none() {
@@ -713,12 +798,14 @@ impl PenKakuApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 let msg = match res {
                     Ok(()) => {
+                        app.doc_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                         app.file = Some(path.clone());
                         Notification::success(format!("已保存 {}", path.display()))
                     }
                     Err(e) => Notification::error(format!("保存失败：{e}")),
                 };
                 window.push_notification(msg, cx);
+                app.remember_doc_assoc(cx);
                 app.close_backstage(window, cx);
             });
         })
@@ -733,7 +820,8 @@ impl PenKakuApp {
         }
         let profile = cx.global::<AppState>().settings.device.profile.clone();
         let pages = self.written_pages(cx);
-        let rx = cx.prompt_for_new_path(&file_ops::documents_dir(), Some("chixie.gcode"));
+        let suggested = self.doc_name.as_deref().filter(|s| !s.trim().is_empty()).map_or_else(|| "chixie.gcode".to_string(), |n| format!("{n}.gcode"));
+        let rx = cx.prompt_for_new_path(&file_ops::documents_dir(), Some(&suggested));
         cx.spawn_in(window, async move |_this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let msg = match file_ops::export_files(&pages, &profile, &path) {
@@ -771,7 +859,7 @@ impl PenKakuApp {
         let fonts = self.fonts.clone();
         fonts.update(cx, |f, cx| f.refresh_collected(cx));
         window.open_dialog(cx, move |dialog, _w, _cx| {
-            dialog.title("字体库").w(px(960.)).child(div().h(px(640.)).child(fonts.clone()))
+            dialog.title("字体库").w(px(960.)).child(div().h(px(640.)).child(fonts.clone())).on_ok(|_, _, _| false)
         });
     }
 
@@ -791,6 +879,7 @@ impl PenKakuApp {
                 .overlay(false)
                 .child(content.clone())
                 .footer(h_flex().justify_end().child(Button::new("style-close").small().label("关闭").on_click(|_: &ClickEvent, w, cx| w.close_dialog(cx))))
+                .on_ok(|_, _, _| false)
         });
     }
 
@@ -800,7 +889,7 @@ impl PenKakuApp {
     }
 
     pub fn open_backstage(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
-        if stage == Stage::Templates && self.backstage != Some(Stage::Templates) {
+        if stage == Stage::Templates && self.backstage != Some(Stage::Templates) && !self.templates.read(cx).is_dirty() {
             let st = cx.global::<AppState>();
             let active = st.settings.page.template.clone();
             let ix = active.and_then(|n| st.templates.templates.iter().position(|t| t.name == n)).unwrap_or(0);
@@ -979,9 +1068,11 @@ impl PenKakuApp {
     }
 
     fn on_device_event(&mut self, ev: DevEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A 落笔校准 test is not the document: leave the break point alone.
-        let calibrating = self.device.read(cx).job.is_some_and(|j| j.calibration);
-        let at = if calibrating {
+        // 落笔校准 / 局部重写 are not document writing jobs: leave the break point alone.
+        let job = self.device.read(cx).job;
+        let (calibrating, local_rewrite) = (job.is_some_and(|j| j.calibration), job.is_some_and(|j| j.local_rewrite));
+        let transient = calibrating || local_rewrite;
+        let at = if transient {
             None
         } else {
             let doc = self.doc.read(cx).doc();
@@ -989,6 +1080,25 @@ impl PenKakuApp {
         };
         let interrupted = matches!(&ev, DevEvent::JobEnded { outcome: JobOutcome::Stopped | JobOutcome::Failed(_), .. });
         let page_done = self.writing_ended(&ev, cx);
+        // 书写中: highlight the char at the line progress; clear between pages / at job end.
+        if matches!(&ev, DevEvent::JobEnded { .. }) {
+            self.doc.update(cx, |d, cx| d.set_writing_highlight(None, cx));
+            if local_rewrite {
+                self.resume.clear_meta();
+            }
+        } else if !calibrating {
+            match &ev {
+                DevEvent::Progress { page, done, .. } => {
+                    let id = self.resume.writing_char_id(*page, *done);
+                    let idx = id.and_then(|id| self.doc.read(cx).doc().ids().iter().position(|&x| x == id));
+                    self.doc.update(cx, |d, cx| d.set_writing_highlight(idx, cx));
+                }
+                DevEvent::AwaitingSheet { .. } => {
+                    self.doc.update(cx, |d, cx| d.set_writing_highlight(None, cx));
+                }
+                _ => {}
+            }
+        }
         let notice = self.device.update(cx, |d, cx| d.on_event(ev, cx));
         match notice {
             Notice::None => {}
@@ -1047,7 +1157,11 @@ impl PenKakuApp {
     /// Quick access toolbar + 文件 + tab titles + collapse chevron.
     /// Document name shown in the title bar and the taskbar (Word: "文档1 - Word").
     fn doc_title(&self) -> String {
-        let name = self.file.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "文档1".into());
+        let name = self
+            .doc_name
+            .clone()
+            .or_else(|| self.file.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "文档1".into());
         format!("{name} - PenKaku")
     }
 

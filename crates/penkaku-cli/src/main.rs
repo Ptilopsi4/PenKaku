@@ -333,58 +333,6 @@ fn job_gcode(body: String, zero: bool) -> String {
     format!("{pen_up}\n{}\n{rest}", penkaku_core::profile::PARK)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn write_travels_to_the_remembered_origin_unless_zeroing_here() {
-        let body = "G1G90 Z0 F8000\nG0 X10.000 Y50.000\n".to_string();
-        assert_eq!(job_gcode(body.clone(), false), "G1G90 Z0 F8000\nG90G0 X0Y0\nG0 X10.000 Y50.000\n");
-        assert_eq!(job_gcode(body, true), "G92 X0 Y0\nG1G90 Z0 F8000\nG0 X10.000 Y50.000\n");
-    }
-
-    #[test]
-    fn compare_sheet_stacks_one_band_per_font() {
-        let font = penkaku_core::font::Font::from_json(include_bytes!("../../penkaku-core/tests/fixtures/font_fixture.json")).unwrap();
-        let settings = penkaku_core::config::Settings::default();
-        let (one, _) = compare_sheet("你好", std::slice::from_ref(&font), &settings);
-        let (doc, cut) = compare_sheet("你好", &[font.clone(), font.clone(), font], &settings);
-        let (n, page) = (one.pages[0].strokes.len(), &doc.pages[0]);
-        assert_eq!((doc.pages.len(), page.strokes.len(), page.stroke_chars.len(), page.guides.len(), cut), (1, 3 * n, 3 * n, 2, vec![false; 3]));
-        // Each copy sits one band lower than the one before.
-        let band = settings.page.writable().1 / 3.0;
-        let dy = page.strokes[0][0].1 - page.strokes[n][0].1;
-        assert!((dy - band).abs() < 1e-3, "{dy} vs {band}");
-    }
-
-    #[test]
-    fn json_report_lists_missing_chars_and_overflow() {
-        let font = penkaku_core::font::Font::from_json(include_bytes!("../../penkaku-core/tests/fixtures/font_fixture.json")).unwrap();
-        let p = layout::PageParams { page: Some(layout::PageBox { width: 3.0, height: 100.0 }), ..Default::default() };
-        let doc = layout::layout("你\u{2603}", &font, &p);
-        let r = report(&doc, "你\u{2603}", Some(std::path::Path::new("a.pdf")));
-        assert_eq!(r["pages"], 1);
-        assert_eq!(r["missing_chars"], serde_json::json!(["\u{2603}"]));
-        assert_eq!(r["overflow_lines"][0]["text"], "你\u{2603}");
-        assert_eq!(r["out_path"], "a.pdf");
-        let r = report(&layout::layout("你", &font, &layout::PageParams::default()), "你", None);
-        assert_eq!((r["overflow_lines"].as_array().unwrap().len(), &r["out_path"]), (0, &serde_json::Value::Null));
-    }
-
-    #[test]
-    fn capture_diff_ignores_offsets_but_not_shape() {
-        let a = vec![vec![(0.0, 0.0), (1.0, 0.0)], vec![(5.0, 5.0), (5.0, 6.0)]];
-        let shifted = vec![vec![(2.0, 1.0), (3.0, 1.0)], vec![(9.0, 9.0), (9.0, 10.0)]];
-        let d = capture_diff(&a, &shifted);
-        assert_eq!((d.point_mismatches, d.max_dev), (0, 0.0));
-        let bent = vec![vec![(0.0, 0.0), (1.0, 0.5)], vec![(5.0, 5.0)]];
-        let d = capture_diff(&a, &bent);
-        assert_eq!(d.point_mismatches, 1);
-        assert!((d.max_dev - 0.5).abs() < 1e-6);
-    }
-}
-
 fn api_login() -> penkaku_core::Result<api::Client> {
     let account = std::env::var("CHIXIE_ACCOUNT")
         .map_err(|_| penkaku_core::Error::Api("set CHIXIE_ACCOUNT".into()))?;
@@ -729,4 +677,56 @@ fn main() -> penkaku_core::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_travels_to_the_remembered_origin_unless_zeroing_here() {
+        let body = "G1G90 Z0 F8000\nG0 X10.000 Y50.000\n".to_string();
+        assert_eq!(job_gcode(body.clone(), false), "G1G90 Z0 F8000\nG90G0 X0Y0\nG0 X10.000 Y50.000\n");
+        assert_eq!(job_gcode(body, true), "G92 X0 Y0\nG1G90 Z0 F8000\nG0 X10.000 Y50.000\n");
+    }
+
+    #[test]
+    fn compare_sheet_stacks_one_band_per_font() {
+        let font = penkaku_core::font::Font::from_json(include_bytes!("../../penkaku-core/tests/fixtures/font_fixture.json")).unwrap();
+        let settings = penkaku_core::config::Settings::default();
+        let (one, _) = compare_sheet("你好", std::slice::from_ref(&font), &settings);
+        let (doc, cut) = compare_sheet("你好", &[font.clone(), font.clone(), font], &settings);
+        let (n, page) = (one.pages[0].strokes.len(), &doc.pages[0]);
+        assert_eq!((doc.pages.len(), page.strokes.len(), page.stroke_chars.len(), page.guides.len(), cut), (1, 3 * n, 3 * n, 2, vec![false; 3]));
+        // Each copy sits one band lower than the one before.
+        let band = settings.page.writable().1 / 3.0;
+        let dy = page.strokes[0][0].1 - page.strokes[n][0].1;
+        assert!((dy - band).abs() < 1e-3, "{dy} vs {band}");
+    }
+
+    #[test]
+    fn json_report_lists_missing_chars_and_overflow() {
+        let font = penkaku_core::font::Font::from_json(include_bytes!("../../penkaku-core/tests/fixtures/font_fixture.json")).unwrap();
+        let p = layout::PageParams { page: Some(layout::PageBox { width: 3.0, height: 100.0 }), ..Default::default() };
+        let doc = layout::layout("你\u{2603}", &font, &p);
+        let r = report(&doc, "你\u{2603}", Some(std::path::Path::new("a.pdf")));
+        assert_eq!(r["pages"], 1);
+        assert_eq!(r["missing_chars"], serde_json::json!(["\u{2603}"]));
+        assert_eq!(r["overflow_lines"][0]["text"], "你\u{2603}");
+        assert_eq!(r["out_path"], "a.pdf");
+        let r = report(&layout::layout("你", &font, &layout::PageParams::default()), "你", None);
+        assert_eq!((r["overflow_lines"].as_array().unwrap().len(), &r["out_path"]), (0, &serde_json::Value::Null));
+    }
+
+    #[test]
+    fn capture_diff_ignores_offsets_but_not_shape() {
+        let a = vec![vec![(0.0, 0.0), (1.0, 0.0)], vec![(5.0, 5.0), (5.0, 6.0)]];
+        let shifted = vec![vec![(2.0, 1.0), (3.0, 1.0)], vec![(9.0, 9.0), (9.0, 10.0)]];
+        let d = capture_diff(&a, &shifted);
+        assert_eq!((d.point_mismatches, d.max_dev), (0, 0.0));
+        let bent = vec![vec![(0.0, 0.0), (1.0, 0.5)], vec![(5.0, 5.0)]];
+        let d = capture_diff(&a, &bent);
+        assert_eq!(d.point_mismatches, 1);
+        assert!((d.max_dev - 0.5).abs() < 1e-6);
+    }
 }

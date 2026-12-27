@@ -49,7 +49,17 @@ impl LoginView {
                 this.submit(cx);
             }
         });
-        Self { account, password, remember, busy: false, error: None, pending: None, _subs: vec![sub] }
+        let account_sub = cx.subscribe_in(&account, window, |this, _state, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                if this.password.read(cx).value().is_empty() {
+                    let focus = this.password.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                } else {
+                    this.submit(cx);
+                }
+            }
+        });
+        Self { account, password, remember, busy: false, error: None, pending: None, _subs: vec![sub, account_sub] }
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
